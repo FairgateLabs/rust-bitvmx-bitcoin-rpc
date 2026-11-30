@@ -1,7 +1,9 @@
 mod common;
 
 use bitcoin::secp256k1::{Secp256k1, SecretKey};
-use bitcoin::{Address, Amount, Network, PublicKey};
+use bitcoin::{
+    absolute, transaction, Address, Amount, Network, PublicKey, ScriptBuf, Transaction, TxIn, TxOut,
+};
 use bitvmx_bitcoin_rpc::bitcoin_client::{BitcoinClient, BitcoinClientApi};
 use common::TestNode;
 
@@ -95,4 +97,35 @@ fn wallets_are_created_once() {
     .unwrap();
     second.get_wallet_address().unwrap();
     assert_eq!(second.get_balance().unwrap(), Amount::ZERO);
+}
+
+// A transaction built by the caller, here with an OP_RETURN as its first output, is signed as given and can be broadcast.
+#[test]
+fn sign_transaction_keeps_the_given_outputs() {
+    let node = TestNode::start();
+    let tx = Transaction {
+        version: transaction::Version::TWO,
+        lock_time: absolute::LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: node.fund_utxo(100_000),
+            ..Default::default()
+        }],
+        output: vec![
+            TxOut {
+                value: Amount::ZERO,
+                script_pubkey: ScriptBuf::new_op_return([0x01]),
+            },
+            TxOut {
+                value: Amount::from_sat(90_000),
+                script_pubkey: node.address().script_pubkey(),
+            },
+        ],
+    };
+
+    let signed = node.client.sign_transaction(&tx, &[]).unwrap();
+    assert_eq!(signed.output, tx.output);
+    assert_eq!(
+        node.client.send_transaction(&signed).unwrap(),
+        signed.compute_txid()
+    );
 }

@@ -320,6 +320,16 @@ pub trait BitcoinClientApi {
         outputs: &std::collections::HashMap<String, Amount>,
         prevouts: &[(bitcoin::OutPoint, bitcoin::TxOut)],
     ) -> Result<Transaction, BitcoinClientError>;
+
+    /// Signs `tx`, built by the caller, with the loaded wallet, without broadcasting it. Useful for shapes the wallet
+    /// does not build, such as an OP_RETURN at a chosen output index. `prevouts` works as in `sign_spend`, and an
+    /// incomplete signature is returned as `FailedToSendTransaction`.
+    #[cfg(feature = "testing")]
+    fn sign_transaction(
+        &self,
+        tx: &Transaction,
+        prevouts: &[(bitcoin::OutPoint, bitcoin::TxOut)],
+    ) -> Result<Transaction, BitcoinClientError>;
 }
 
 impl BitcoinClientApi for BitcoinClient {
@@ -927,9 +937,16 @@ impl BitcoinClientApi for BitcoinClient {
         prevouts: &[(bitcoin::OutPoint, bitcoin::TxOut)],
     ) -> Result<Transaction, BitcoinClientError> {
         let unsigned = self.client.create_raw_transaction(inputs, outputs)?;
-        let signed = self
-            .client
-            .sign_raw_transaction_with_wallet(&unsigned, prevouts)?;
+        self.sign_transaction(&unsigned, prevouts)
+    }
+
+    #[cfg(feature = "testing")]
+    fn sign_transaction(
+        &self,
+        tx: &Transaction,
+        prevouts: &[(bitcoin::OutPoint, bitcoin::TxOut)],
+    ) -> Result<Transaction, BitcoinClientError> {
+        let signed = self.client.sign_raw_transaction_with_wallet(tx, prevouts)?;
         if !signed.complete {
             return Err(BitcoinClientError::FailedToSendTransaction {
                 error: format!("signing incomplete: {:?}", signed.errors),
@@ -966,6 +983,12 @@ mod tests {
             .unwrap()
             .assume_checked();
         let outpoint = bitcoin::OutPoint::new(txid, 0);
+        let empty_tx = bitcoin::Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![],
+            output: vec![],
+        };
 
         assert!(client
             .get_tx_confirmations(&txid)
@@ -986,12 +1009,7 @@ mod tests {
         assert!(client.get_tx_out(&txid, 0).is_err());
         assert!(client.is_utxo_spent(&txid, 0, true).is_err());
         assert!(matches!(
-            client.send_transaction(&bitcoin::Transaction {
-                version: bitcoin::transaction::Version::TWO,
-                lock_time: bitcoin::absolute::LockTime::ZERO,
-                input: vec![],
-                output: vec![],
-            }),
+            client.send_transaction(&empty_tx),
             Err(BitcoinClientError::FailedToSendTransaction { .. })
         ));
         assert!(client.estimate_smart_fee().is_err());
@@ -1020,6 +1038,7 @@ mod tests {
         assert!(client
             .sign_spend(&[outpoint], &Default::default(), &[])
             .is_err());
+        assert!(client.sign_transaction(&empty_tx, &[]).is_err());
     }
 
     // The wallet goes into the URL path, with no "//" after a trailing slash and any query kept at the end. Only letters,
