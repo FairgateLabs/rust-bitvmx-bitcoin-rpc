@@ -63,6 +63,40 @@ impl BitcoinClient {
         let url = wallet_url(url.expose_secret(), wallet_name)?;
         Self::new(&Secret::new(url), user, pass)
     }
+
+    /// Verbose `getrawtransaction` whose "not found" can be trusted: `None` only when the node does not find the
+    /// transaction and its transaction index covers the whole chain. While the index is still syncing, the transaction
+    /// may be in a block the index has not reached yet, so `TxIndexNotSynced` is returned instead.
+    fn find_raw_transaction_info(
+        &self,
+        tx_id: &Txid,
+    ) -> Result<Option<GetRawTransactionVerbose>, BitcoinClientError> {
+        match self.client.get_raw_transaction_info(tx_id) {
+            Ok(tx) => return Ok(Some(tx)),
+            Err(e) if !e.is_not_found() => return Err(e),
+            Err(_) => {}
+        }
+
+        // The index's synced flag never goes back to false while the node runs, so once it reads true, asking again
+        // gives an answer that no longer depends on the index catching up.
+        let info = self.client.get_index_info()?;
+        let Some(txindex) = info.get("txindex") else {
+            return Ok(None);
+        };
+        if txindex.get("synced").and_then(|synced| synced.as_bool()) != Some(true) {
+            warn!(
+                "Transaction {} not found while the node's transaction index is still syncing",
+                tx_id
+            );
+            return Err(BitcoinClientError::TxIndexNotSynced);
+        }
+
+        match self.client.get_raw_transaction_info(tx_id) {
+            Ok(tx) => Ok(Some(tx)),
+            Err(e) if e.is_not_found() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 /// URL of the wallet `wallet_name` on the node at `url`: `/wallet/<name>` is added to the path, keeping any query at the
@@ -140,7 +174,9 @@ pub trait BitcoinClientApi {
     /// Transaction `txid`, or `None` when the node cannot return it.
     fn get_transaction(&self, txid: &Txid) -> Result<Option<Transaction>, BitcoinClientError>;
 
-    /// Verbose `getrawtransaction`. `None` when the node does not know the transaction. Any other failure is returned as an error.
+    /// Verbose `getrawtransaction`. `None` when the node does not know the transaction. While the node's transaction
+    /// index is still syncing that answer is not final, so `TxIndexNotSynced` is returned instead. Any other failure is
+    /// returned as an error.
     fn get_raw_transaction_info(
         &self,
         tx_id: &Txid,
@@ -159,7 +195,8 @@ pub trait BitcoinClientApi {
     /// - `Some(n>=1)` => confirmed in the active chain with `n` confirmations.
     ///
     /// Any failure other than the node answering "not found" is returned as an error, so an unreachable node is never
-    /// mistaken for a dropped tx.
+    /// mistaken for a dropped tx. A "not found" while the node's transaction index is still syncing returns
+    /// `TxIndexNotSynced`, because the tx may be in a block the index has not reached yet.
     fn get_tx_confirmations(&self, tx_id: &Txid) -> Result<Option<u32>, BitcoinClientError>;
 
     /// Confirmed unspent output `txid:vout`. An error when it is not in the chain UTXO set.
@@ -442,17 +479,13 @@ impl BitcoinClientApi for BitcoinClient {
         &self,
         tx_id: &Txid,
     ) -> Result<Option<GetRawTransactionVerbose>, BitcoinClientError> {
-        match self.client.get_raw_transaction_info(tx_id) {
-            Ok(tx) => {
-                debug!("get_raw_transaction_info({}) -> found", tx_id);
-                Ok(Some(tx))
-            }
-            Err(e) if e.is_not_found() => {
-                debug!("get_raw_transaction_info({}) -> not found", tx_id);
-                Ok(None)
-            }
-            Err(e) => Err(e),
-        }
+        let tx = self.find_raw_transaction_info(tx_id)?;
+        debug!(
+            "get_raw_transaction_info({}) -> found: {}",
+            tx_id,
+            tx.is_some()
+        );
+        Ok(tx)
     }
 
     fn get_raw_transaction_verbosity_two(
@@ -471,13 +504,13 @@ impl BitcoinClientApi for BitcoinClient {
     }
 
     fn get_tx_confirmations(&self, tx_id: &Txid) -> Result<Option<u32>, BitcoinClientError> {
-        // getrawtransaction returns RPC error -5 for an unknown txid. Only that answer means "not found", any other
-        // error is returned so a node outage does not read as a dropped tx.
-        match self.client.get_raw_transaction_info(tx_id) {
+        // getrawtransaction returns RPC error -5 for an unknown txid. Only that answer, with the txindex synced, means
+        // "not found". Any other error is returned so a node outage or a lagging index does not read as a dropped tx.
+        match self.find_raw_transaction_info(tx_id) {
             // The node checks the mempool before the txindex, so a missing blockhash means the tx is in the mempool. A
             // blockhash with zero or missing confirmations is a block outside the active chain: the txindex keeps entries
             // of disconnected blocks, so the tx is in neither the mempool nor the chain.
-            Ok(info) => match (info.block_hash, info.confirmations) {
+            Ok(Some(info)) => match (info.block_hash, info.confirmations) {
                 (Some(_), Some(confs)) if confs >= 1 => {
                     debug!("get_tx_confirmations({}) -> Some({})", tx_id, confs);
                     let confs: u32 =
@@ -496,7 +529,7 @@ impl BitcoinClientApi for BitcoinClient {
                     Ok(Some(0))
                 }
             },
-            Err(e) if e.is_not_found() => {
+            Ok(None) => {
                 debug!("get_tx_confirmations({}) -> None (not found)", tx_id);
                 Ok(None)
             }

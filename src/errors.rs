@@ -65,13 +65,20 @@ pub enum BitcoinClientError {
     #[error("Invalid node URL")]
     InvalidUrl,
 
+    /// The node did not find a transaction while its transaction index is still catching up with the chain, so the
+    /// transaction may be mined in a block the index has not reached yet. Asking again later gives a final answer.
+    #[error("The node's transaction index is still syncing")]
+    TxIndexNotSynced,
+
     #[error("Failed to convert PublicKey to CompressedPublicKey: {error}")]
     FailedToConvertPublicKey { error: String },
 }
 
 impl BitcoinClientError {
     /// True when the node answered that the requested transaction does not exist (code -5), as opposed to failing to
-    /// answer. Bitcoin Core sends this answer with HTTP 500, and it still arrives here as an RPC error.
+    /// answer. Bitcoin Core sends this answer with HTTP 500, and it still arrives here as an RPC error. The node gives the
+    /// same code while its transaction index is still syncing, so `get_raw_transaction_info` and `get_tx_confirmations`
+    /// also check the index before reading it as final.
     pub fn is_not_found(&self) -> bool {
         matches!(
             self,
