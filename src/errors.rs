@@ -61,7 +61,7 @@ pub enum BitcoinClientError {
     #[error("Invalid wallet name: {wallet_name}")]
     InvalidWalletName { wallet_name: String },
 
-    /// The node URL could not be parsed. The URL is not included because it can carry an API key.
+    /// The node URL could not be parsed, or is not HTTP or HTTPS. The URL is not included because it can carry an API key.
     #[error("Invalid node URL")]
     InvalidUrl,
 

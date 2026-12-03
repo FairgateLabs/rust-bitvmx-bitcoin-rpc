@@ -1106,6 +1106,34 @@ mod tests {
         assert!(BitcoinClient::new_with_wallet(&url, &empty, &empty, "test_wallet-1").is_ok());
     }
 
+    // Every constructor rejects a URL that does not parse or is not HTTP or HTTPS, so a wrong config fails at once instead
+    // of failing every later call as if the node were down.
+    #[test]
+    fn constructors_reject_an_invalid_url() {
+        let empty = Secret::new(String::new());
+        for url in ["not a url", "ftp://127.0.0.1:8332"] {
+            let secret_url = Secret::new(url.to_string());
+            let config = RpcConfig::new(
+                Network::Regtest,
+                url.to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+            );
+            for result in [
+                BitcoinClient::new(&secret_url, &empty, &empty),
+                BitcoinClient::new_from_config(&config),
+                BitcoinClient::new_with_wallet(&secret_url, &empty, &empty, ""),
+                BitcoinClient::new_with_wallet(&secret_url, &empty, &empty, "w"),
+            ] {
+                assert!(
+                    matches!(result, Err(BitcoinClientError::InvalidUrl)),
+                    "{url}: {result:?}"
+                );
+            }
+        }
+    }
+
     // The address is the P2WPKH of the key, computed locally. P2WPKH needs a compressed key, so an uncompressed one fails.
     #[test]
     fn get_new_address_is_p2wpkh() {

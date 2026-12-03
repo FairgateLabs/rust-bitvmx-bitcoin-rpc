@@ -34,11 +34,16 @@ impl Rpc {
     //  Client
     // ================================
 
-    /// Connects to `url` over HTTP or HTTPS. `auth` is the basic auth user and optional password, if any.
+    /// Connects to `url` over HTTP or HTTPS. `auth` is the basic auth user and optional password, if any. A URL that does
+    /// not parse, or is not HTTP or HTTPS, is `InvalidUrl` here, so a wrong config is not mistaken later for an outage.
     pub fn new(
         url: &str,
         auth: Option<(String, Option<String>)>,
     ) -> Result<Self, BitcoinClientError> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| BitcoinClientError::InvalidUrl)?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(BitcoinClientError::InvalidUrl);
+        }
         let mut builder = ReqwestHttpsTransport::builder().url(url)?.timeout(TIMEOUT);
         if let Some((user, pass)) = auth {
             builder = builder.basic_auth(user, pass);
