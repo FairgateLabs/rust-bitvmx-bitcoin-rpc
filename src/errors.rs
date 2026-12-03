@@ -4,6 +4,9 @@ use thiserror::Error;
 /// Error code Bitcoin Core returns when the requested transaction is not in the mempool or the transaction index.
 const RPC_NOT_FOUND: i32 = -5;
 
+/// Error code Bitcoin Core returns to every call while it is still starting up (loading the block index, verifying blocks).
+const RPC_IN_WARMUP: i32 = -28;
+
 #[derive(Error, Debug)]
 pub enum BitcoinClientError {
     #[error("Invalid block height")]
@@ -86,12 +89,16 @@ impl BitcoinClientError {
         )
     }
 
-    /// True when the node could not be reached (connection refused, timeout, DNS, or an HTTP failure without an RPC
-    /// answer in its body), as opposed to the node answering with an error.
+    /// True when the node cannot serve requests right now: it could not be reached (connection refused, timeout, DNS,
+    /// or an HTTP failure without an RPC answer in its body), or it is still starting up and answers every call with
+    /// code -28. Both pass on their own, as opposed to the node answering with an error about the request.
     pub fn is_node_unreachable(&self) -> bool {
         matches!(
             self,
             BitcoinClientError::RpcError(jsonrpc::Error::Transport(_))
+        ) || matches!(
+            self,
+            BitcoinClientError::RpcError(jsonrpc::Error::Rpc(rpc_error)) if rpc_error.code == RPC_IN_WARMUP
         )
     }
 }
@@ -122,18 +129,18 @@ mod tests {
         ))))
     }
 
-    // Only the node's "not found" answer (-5) is not found, and only a failure to reach the node is unreachable. Other
-    // codes, like invalid parameter (-8) or the node still warming up (-28), are neither.
+    // Only the node's "not found" answer (-5) is not found. A failure to reach the node, or a node still warming up (-28),
+    // is unreachable. Other codes, like invalid parameter (-8), are neither.
     #[test]
     fn not_found_and_unreachable_are_told_apart() {
         assert!(rpc_error(-5).is_not_found());
         assert!(!rpc_error(-5).is_node_unreachable());
-        for code in [-8, -28] {
-            assert!(!rpc_error(code).is_not_found());
-            assert!(!rpc_error(code).is_node_unreachable());
+        assert!(!rpc_error(-8).is_not_found());
+        assert!(!rpc_error(-8).is_node_unreachable());
+        for error in [unreachable(), rpc_error(-28)] {
+            assert!(error.is_node_unreachable());
+            assert!(!error.is_not_found());
         }
-        assert!(unreachable().is_node_unreachable());
-        assert!(!unreachable().is_not_found());
     }
 
     // A node answer that fails to convert, like a transaction that is not valid hex, becomes InvalidResponse and keeps
