@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use bitcoin::address::NetworkUnchecked;
-use bitcoin::consensus::encode::serialize_hex;
+use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
 use bitcoin::{Address, Amount, Block, BlockHash, Transaction, Txid};
 use corepc_types::model;
 use corepc_types::v29 as node;
@@ -67,9 +67,26 @@ impl Rpc {
         &self,
         txid: &Txid,
     ) -> Result<model::GetRawTransactionVerbose, BitcoinClientError> {
-        let raw: node::GetRawTransactionVerbose =
-            self.call("getrawtransaction", &[json!(txid), json!(true)])?;
-        raw.into_model().map_err(invalid_response)
+        // Read field by field instead of through corepc's type: the transaction comes from `hex`, exactly as the block
+        // holds it, and the decoded copy Core also prints is skipped. corepc reads that copy's `version` as signed, but
+        // Core 29 prints it unsigned, so a mined transaction with a version above `i32::MAX` would make the answer fail.
+        let raw: Value = self.call("getrawtransaction", &[json!(txid), json!(true)])?;
+        let hex = raw["hex"]
+            .as_str()
+            .ok_or_else(|| invalid_response("getrawtransaction answer without hex"))?;
+        let block_hash = raw["blockhash"]
+            .as_str()
+            .map(|hash| hash.parse::<BlockHash>())
+            .transpose()
+            .map_err(invalid_response)?;
+        Ok(model::GetRawTransactionVerbose {
+            in_active_chain: raw["in_active_chain"].as_bool(),
+            transaction: deserialize_hex(hex).map_err(invalid_response)?,
+            block_hash,
+            confirmations: raw["confirmations"].as_u64(),
+            transaction_time: raw["time"].as_u64(),
+            block_time: raw["blocktime"].as_u64(),
+        })
     }
 
     /// Transaction `txid` from the mempool or the transaction index.

@@ -1,6 +1,6 @@
 mod common;
 
-use bitcoin::{Amount, OutPoint};
+use bitcoin::{absolute, transaction, Amount, OutPoint, Transaction, TxIn, TxOut};
 use bitvmx_bitcoin_rpc::{bitcoin_client::BitcoinClientApi, errors::BitcoinClientError};
 use common::{unknown_txid, TestNode};
 
@@ -143,4 +143,35 @@ fn reorged_out_transaction_has_no_confirmations() {
         client.get_tx_confirmations(&replacement_txid).unwrap(),
         Some(1)
     );
+}
+
+// Core 29 prints a transaction's version unsigned, so a version above i32::MAX (here 0xFFFFFFFF) is read without failing.
+// Such a version is non-standard, but valid by consensus, so generateblock can mine it.
+#[test]
+fn mined_transaction_with_a_high_version_is_read() {
+    let node = TestNode::start();
+    let client = &node.client;
+    let unsigned = Transaction {
+        version: transaction::Version::non_standard(u32::MAX as i32),
+        lock_time: absolute::LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: node.fund_utxo(100_000),
+            ..Default::default()
+        }],
+        output: vec![TxOut {
+            value: Amount::from_sat(90_000),
+            script_pubkey: node.address().script_pubkey(),
+        }],
+    };
+    let tx = client.sign_transaction(&unsigned, &[]).unwrap();
+    let txid = tx.compute_txid();
+    let block_hash = client
+        .generate_block_with_txs(&node.address(), std::slice::from_ref(&tx))
+        .unwrap();
+
+    let info = client.get_raw_transaction_info(&txid).unwrap().unwrap();
+    assert_eq!(info.transaction, tx);
+    assert_eq!(info.block_hash, Some(block_hash));
+    assert_eq!(client.get_tx_confirmations(&txid).unwrap(), Some(1));
+    assert!(client.tx_exists(&txid));
 }
