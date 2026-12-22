@@ -290,10 +290,6 @@ pub trait BitcoinClientApi {
     #[cfg(feature = "testing")]
     fn list_wallets(&self) -> Result<Vec<String>, BitcoinClientError>;
 
-    /// Private key of a legacy wallet `address`, in WIF.
-    #[cfg(feature = "testing")]
-    fn dump_privkey(&self, address: &Address) -> Result<String, BitcoinClientError>;
-
     /// Mines a single block to `address` containing no mempool transactions.
     #[cfg(feature = "testing")]
     fn mine_empty_block(&self, address: &Address) -> Result<BlockHash, BitcoinClientError>;
@@ -875,16 +871,6 @@ impl BitcoinClientApi for BitcoinClient {
     }
 
     #[cfg(feature = "testing")]
-    fn dump_privkey(&self, address: &Address) -> Result<String, BitcoinClientError> {
-        let wif = self.client.dump_private_key(address).map_err(|e| {
-            error!("Error dump_privkey: {:?}", e);
-            e
-        })?;
-        debug!("Dumped private key for {:?}", address);
-        Ok(wif.to_string())
-    }
-
-    #[cfg(feature = "testing")]
     fn mine_empty_block(&self, address: &Address) -> Result<BlockHash, BitcoinClientError> {
         self.generate_block_with_txs(address, &[])
     }
@@ -1058,7 +1044,6 @@ mod tests {
         assert!(client.get_block_count().is_err());
         assert!(client.get_balance().is_err());
         assert!(client.list_wallets().is_err());
-        assert!(client.dump_privkey(&address).is_err());
         assert!(client.mine_empty_block(&address).is_err());
         assert!(client.set_mock_time(0).is_err());
         assert!(client.send_to_address(&address, Amount::ONE_SAT).is_err());
