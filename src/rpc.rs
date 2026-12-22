@@ -140,8 +140,22 @@ impl Rpc {
         &self,
         txid: &Txid,
     ) -> Result<model::GetMempoolEntry, BitcoinClientError> {
-        let raw: node::GetMempoolEntry = self.call("getmempoolentry", &[json!(txid)])?;
-        raw.into_model().map_err(invalid_response)
+        // `bip125_replaceable` holds what the node sent: a value on Core versions that return the field,
+        // `None` on Core 32.1 and later, which omit it.
+        // Read the answer as plain JSON first, so it can be adjusted before corepc's v29 type parses it.
+        let mut raw: Value = self.call("getmempoolentry", &[json!(txid)])?;
+        let bip125 = raw.get("bip125-replaceable").and_then(Value::as_bool);
+        if let Some(fields) = raw.as_object_mut() {
+            fields.insert("bip125-replaceable".to_string(), json!(false));
+        }
+
+        // Parse into the v29 type, then convert to the version-independent model returned to callers.
+        let raw: node::GetMempoolEntry = serde_json::from_value(raw).map_err(invalid_response)?;
+        let mut entry = raw.into_model().map_err(invalid_response)?;
+
+        // Replace the filler with the node's own value.
+        entry.0.bip125_replaceable = bip125;
+        Ok(entry)
     }
 
     /// Txids of every transaction in the mempool.
@@ -232,7 +246,13 @@ impl Rpc {
         &self,
         txid: &Txid,
     ) -> Result<model::GetTransaction, BitcoinClientError> {
-        let raw: node::GetTransaction = self.call("gettransaction", &[json!(txid), json!(true)])?;
+        let mut raw: Value = self.call("gettransaction", &[json!(txid), json!(true)])?;
+        // Core 32.1 and later omit `bip125-replaceable`, but corepc's v29 type requires it, so a missing
+        // value reads as unknown.
+        if let Some(tx) = raw.as_object_mut() {
+            tx.entry("bip125-replaceable").or_insert(json!("unknown"));
+        }
+        let raw: node::GetTransaction = serde_json::from_value(raw).map_err(invalid_response)?;
         raw.into_model().map_err(invalid_response)
     }
 
@@ -276,15 +296,6 @@ impl Rpc {
     /// Balance of the loaded wallet.
     pub fn get_balance(&self) -> Result<Amount, BitcoinClientError> {
         let raw: node::GetBalance = self.call("getbalance", &[])?;
-        Ok(raw.into_model().map_err(invalid_response)?.0)
-    }
-
-    /// Private key of a legacy wallet `address`.
-    pub fn dump_private_key(
-        &self,
-        address: &Address,
-    ) -> Result<bitcoin::PrivateKey, BitcoinClientError> {
-        let raw: node::DumpPrivKey = self.call("dumpprivkey", &[json!(address.to_string())])?;
         Ok(raw.into_model().map_err(invalid_response)?.0)
     }
 
